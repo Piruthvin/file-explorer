@@ -11456,6 +11456,11 @@ impl Render for FolderView {
             .key_context(FOLDER_CTX)
             .track_focus(&self.focus)
             .size_full()
+            .on_action(cx.listener(|_, _: &CleanTempFiles, _, _| {
+                std::thread::spawn(|| {
+                    let _ = rf_win::cleaner::clean_temp();
+                });
+            }))
             .on_action(cx.listener(|this, _: &BackspaceBack, window, cx| {
                 if this.focus.is_focused(window) && this.renaming.is_none()
                     && (!cx.global::<crate::settings::Settings>().backspace_to_parent || !parent_backspace_list(this.location()))

@@ -14,6 +14,7 @@ gpui_kit::actions!(
         GoUp,
         GoHome,
         Refresh,
+        CleanTempFiles,
         OpenSelected,
         SelectNext,
         SelectPrev,
