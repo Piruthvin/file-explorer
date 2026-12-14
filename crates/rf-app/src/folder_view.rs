@@ -10374,6 +10374,30 @@ impl FolderView {
                 v_flex()
                     .p_6()
                     .gap_4()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                card(ElementId::Name("home-clean-temp".into()))
+                                    .px_4()
+                                    .py_2()
+                                    .on_click(|_, _, _| {
+                                        std::thread::spawn(|| {
+                                            let _ = rf_win::cleaner::clean_temp();
+                                        });
+                                    })
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child("Clean Temp Files")),
+                            )
+                            .child(
+                                card(ElementId::Name("home-check-updates".into()))
+                                    .px_4()
+                                    .py_2()
+                                    .on_click(|_, _, cx| {
+                                        cx.open_url("https://github.com/Piruthvin/file-explorer/releases");
+                                    })
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child("Check Updates")),
+                            ),
+                    )
                     // what makes the most of rustyfiles, until closed (suggest.rs)
                     .when(crate::suggest::quick_setup_shown(cx), |d| d.child(crate::suggest::quick_setup(p, avail, cx)).child(div().h_2()))
                     .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(pinned_grid).child(div().h_2()))
