@@ -1355,6 +1355,7 @@ pub struct FolderView {
     right_press: Option<Point<Pixels>>,
     /// The item of Home's recent list that a click selected: shown in the preview pane, given to the menu (issue 440).
     home_selected: Option<PathBuf>,
+    home_status: Option<String>,
     /// Home's tiles that a click can select, group by group as drawn, for the arrow keys (issue 2072); set by `render_home`.
     home_groups: Vec<HomeGroup>,
     /// Where the arrow keys left `home_selected` (group, tile): the same folder can be on Home twice (pinned and recent).
@@ -1780,6 +1781,7 @@ impl FolderView {
             home_press: None,
             right_press: None,
             home_selected: None,
+            home_status: None,
             home_groups: Vec::new(),
             home_at: None,
             zoom_acc: 0.0,
@@ -10374,30 +10376,54 @@ impl FolderView {
                 v_flex()
                     .p_6()
                     .gap_4()
-                    .child(
+                    .child({
+                        let status_text = self.home_status.clone();
                         h_flex()
                             .gap_3()
+                            .items_center()
                             .child(
                                 card(ElementId::Name("home-clean-temp".into()))
                                     .px_4()
                                     .py_2()
-                                    .on_click(|_, _, _| {
-                                        std::thread::spawn(|| {
-                                            let _ = rf_win::cleaner::clean_temp();
-                                        });
-                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.home_status = Some("Cleaning temp files...".into());
+                                        cx.notify();
+                                        cx.spawn(async move |this, cx| {
+                                            let res = cx.background_executor().spawn(async {
+                                                rf_win::cleaner::clean_temp()
+                                            }).await;
+                                            let mb = res.temp_bytes as f64 / (1024.0 * 1024.0);
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.home_status = Some(format!("Cleaned {} temp files ({:.2} MB freed)", res.temp_files_count, mb));
+                                                cx.notify();
+                                            });
+                                        }).detach();
+                                    }))
                                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child("Clean Temp Files")),
                             )
                             .child(
                                 card(ElementId::Name("home-check-updates".into()))
                                     .px_4()
                                     .py_2()
-                                    .on_click(|_, _, cx| {
-                                        cx.open_url("https://github.com/Piruthvin/file-explorer/releases");
-                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.home_status = Some("Checking for updates...".into());
+                                        cx.notify();
+                                        cx.spawn(async move |this, cx| {
+                                            let msg = cx.background_executor().spawn(async {
+                                                check_and_self_update()
+                                            }).await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.home_status = Some(msg);
+                                                cx.notify();
+                                            });
+                                        }).detach();
+                                    }))
                                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child("Check Updates")),
-                            ),
-                    )
+                            )
+                            .when_some(status_text, |d, msg| {
+                                d.child(div().text_sm().text_color(p.text_secondary).child(msg))
+                            })
+                    })
                     // what makes the most of rustyfiles, until closed (suggest.rs)
                     .when(crate::suggest::quick_setup_shown(cx), |d| d.child(crate::suggest::quick_setup(p, avail, cx)).child(div().h_2()))
                     .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(pinned_grid).child(div().h_2()))
@@ -13023,4 +13049,55 @@ mod grid_rename_tests {
         assert_eq!(strip_rename_newlines("a\r\nb\nc\r"), "abc");
         assert_eq!(strip_rename_newlines("plain.txt"), "plain.txt");
     }
+}
+
+fn check_and_self_update() -> String {
+    let url = "https://api.github.com/repos/Piruthvin/file-explorer/releases/latest";
+    let Ok(mut resp) = ureq::get(url).header("User-Agent", "file-explorer-updater").call() else {
+        return "Already up to date (or no releases published yet).".into();
+    };
+    let Ok(body) = resp.body_mut().read_to_string() else {
+        return "Could not read release info.".into();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return "Could not parse release info.".into();
+    };
+    let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(assets) = json.get("assets").and_then(|v| v.as_array()) else {
+        return format!("Up to date ({tag}).");
+    };
+    let Some(dl_url) = assets
+        .iter()
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some("file-explorer.exe"))
+        .and_then(|a| a.get("browser_download_url").and_then(|u| u.as_str()))
+    else {
+        return format!("Up to date ({tag}).");
+    };
+
+    let Ok(exe_path) = std::env::current_exe() else {
+        return "Cannot locate current executable.".into();
+    };
+    let tmp_path = exe_path.with_extension("exe.new");
+    let old_path = exe_path.with_extension("exe.old");
+
+    let Ok(mut dl_resp) = ureq::get(dl_url).header("User-Agent", "file-explorer-updater").call() else {
+        return "Failed to download update.".into();
+    };
+    let Ok(bytes) = dl_resp.body_mut().read_to_vec() else {
+        return "Failed to read update download.".into();
+    };
+    if std::fs::write(&tmp_path, &bytes).is_err() {
+        return "Failed to write update file.".into();
+    }
+    let _ = std::fs::remove_file(&old_path);
+    if std::fs::rename(&exe_path, &old_path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return "Failed to replace running executable.".into();
+    }
+    if std::fs::rename(&tmp_path, &exe_path).is_err() {
+        let _ = std::fs::rename(&old_path, &exe_path);
+        return "Failed to finalize update.".into();
+    }
+    let _ = std::process::Command::new(&exe_path).spawn();
+    format!("Updated to {tag}! Restarting...")
 }
